@@ -1,7 +1,7 @@
 'use client';
 
 import { MapPin, CalendarDays, Settings as SettingsIcon, Columns3, List, MoreHorizontal, ListChecks as CheckboxIcon } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../compon
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '../components/ui/table';
 import { DropdownMenu as Menu } from 'radix-ui';
 import Picker from './Picker';
-import AccountBoard from './AccountBoard';
+import AccountBoard, { useAccountBoardLayout } from './AccountBoard';
 import { SalesDashboard, ContactLog } from './SalesDashboard';
 import LeadContacts from './LeadContacts';
 import {Nearby, Schedule, Settings} from './WorkspaceScreens';
@@ -43,6 +43,8 @@ async function ensureSession() {
   return trialSession;
 }
 const searchPageSize = 50;
+const savedPageSize = 500;
+const savedPageConcurrency = 3;
 const within = (value, min, max) => {
   if (!min && !max) return true;
   if (value === null || value === undefined || value === '') return false;
@@ -88,6 +90,8 @@ export default function Workspace() {
   const [searched, setSearched] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [saved, setSaved] = useState({});
+  const [savedStatus, setSavedStatus] = useState(db ? 'loading' : 'ready');
+  const savedRead = useRef(null);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState([]);
   const [showConditions, setShowConditions] = useState(false);
@@ -106,6 +110,7 @@ export default function Workspace() {
   const [existingLogin, setExistingLogin] = useState(false);
   const member = user?.is_anonymous === false;
   const [message, setMessage] = useState('');
+  const [boardLayout, saveBoardLayout] = useAccountBoardLayout(setMessage);
   const [initialized, setInitialized] = useState(false);
   const detailTrigger = useRef(null);
   const accountRef = useRef(null);
@@ -147,7 +152,7 @@ export default function Workspace() {
         if (active) {
           accountRef.current = account;
           setUser(account);
-          if (account.is_anonymous === false) await loadSaved(account);
+          if (account.is_anonymous === false) void loadInitialSaved(account);
         }
       } catch {
         if (active) setMessage('저장 목록을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.');
@@ -172,14 +177,16 @@ export default function Workspace() {
       if (account.is_anonymous === false) {
         setTimeout(() => {
           if (active && accountRef.current?.id === account.id) {
-            loadSaved(account).catch(() => {
-              if (active && accountRef.current?.id === account.id) setMessage('저장 목록을 불러오지 못했습니다.');
-            });
+            void loadInitialSaved(account);
           }
         }, 0);
       }
     }).data.subscription;
-    return () => { active = false; subscription?.unsubscribe(); };
+    return () => {
+      active = false;
+      savedRead.current?.abort();
+      subscription?.unsubscribe();
+    };
   }, []);
 
   async function submitEmailAuth(event) {
@@ -252,6 +259,8 @@ export default function Workspace() {
 
   function resetWorkspace() {
     accountRef.current = null;
+    savedRead.current?.abort();
+    setSavedStatus('loading');
     clearTimeout(noteTimer.current);
     pendingNote.current = null;
     setDetail(null);
@@ -284,19 +293,67 @@ export default function Workspace() {
     return () => { active = false; };
   }, [detail]);
 
-  async function loadSaved(account) {
-    const entries = [];
-    for (let offset = 0; ; offset += 500) {
-      const { data, error } = await db.from('saved_companies')
-        .select('note,stage,next_contact_on,companies(*)').eq('user_id', account.id)
-        .order('company_id').range(offset, offset + 499);
+  async function loadInitialSaved(account) {
+    setSavedStatus('loading');
+    await loadSaved(account, true);
+  }
+
+  async function loadSaved(account, showFirstPage = false) {
+    if (accountRef.current?.id !== account.id) return;
+    savedRead.current?.abort();
+    const request = new AbortController();
+    savedRead.current = request;
+    const isCurrent = () => !request.signal.aborted && accountRef.current?.id === account.id;
+    const page = async (offset, limit, includeCount = false) => {
+      const { data, count, error } = await db.from('saved_companies')
+        .select('note,stage,next_contact_on,companies(*)', includeCount ? { count: 'exact' } : {})
+        .eq('user_id', account.id).order('company_id')
+        .range(offset, offset + limit - 1).abortSignal(request.signal);
       if (error) throw error;
-      for (const row of data) {
-        if (row.companies) entries.push([row.companies.id, { company: row.companies, note: row.note, stage: row.stage, next: row.next_contact_on }]);
+      return { data, count };
+    };
+    const entries = [];
+    function append(data) {
+      for (const { companies: company, note, stage, next_contact_on: next } of data) {
+        if (company) entries.push([company.id, { company, note, stage, next }]);
       }
-      if (data.length < 500) break;
     }
-    if (accountRef.current?.id === account.id) setSaved(Object.fromEntries(entries));
+
+    try {
+      const first = await page(0, savedPageSize, true);
+      if (!isCurrent()) return;
+      append(first.data);
+      if (showFirstPage) setSaved(Object.fromEntries(entries));
+
+      const size = first.data.length;
+      const total = first.count ?? (size === savedPageSize ? Infinity : size);
+      const concurrency = Number.isFinite(total) ? savedPageConcurrency : 1;
+      for (let offset = size; size && offset < total && isCurrent(); offset += size * concurrency) {
+        const offsets = Array.from({ length: concurrency }, (_, index) => offset + index * size)
+          .filter(start => start < total);
+        const pages = await Promise.all(offsets.map(start => page(start, size)));
+        for (const { data } of pages) append(data);
+        if (concurrency === 1 && pages[0].data.length < size) break;
+      }
+      if (!isCurrent()) return;
+      setSaved(Object.fromEntries(entries));
+      setSavedStatus('ready');
+    } catch (error) {
+      if (!isCurrent()) return;
+      request.abort();
+      if (!showFirstPage) throw error;
+      setSavedStatus('failed');
+    } finally {
+      if (savedRead.current === request) savedRead.current = null;
+    }
+  }
+
+  function updateSavedEntry(id, patch) {
+    setSaved(current => current[id] ? { ...current, [id]: { ...current[id], ...patch } } : current);
+  }
+
+  function updateNextContact(account, companyId, next) {
+    if (accountRef.current?.id === account.id) updateSavedEntry(companyId, { next });
   }
 
   async function search(event, append = false) {
@@ -388,7 +445,7 @@ export default function Workspace() {
   }
 
   async function persist(rows, mode, memo = '') {
-    if (!initialized || writeLock.current || !rows.length) return false;
+    if (!initialized || savedStatus !== 'ready' || writeLock.current || !rows.length) return false;
     const newCompanies = new Set(rows.filter((row) => !saved[row.id]).map((row) => row.id));
     if (!member && ['add', 'note'].includes(mode) && newCompanies.size && Object.keys(saved).length + newCompanies.size > 5) {
       promptSignup('거래처를 5개 넘게 저장하려면 가입해 주세요.');
@@ -409,7 +466,9 @@ export default function Workspace() {
           : mode === 'stage' ? await table.update(fields).eq('user_id', account.id).eq('company_id', ids[0]).select('company_id').single()
             : await table.upsert(records, { onConflict: 'user_id,company_id', ignoreDuplicates: mode === 'add' });
         if (response.error) throw response.error;
-        await loadSaved(account);
+        if (accountRef.current?.id !== account.id) return false;
+        if (mode === 'stage') updateSavedEntry(ids[0], { stage: memo });
+        else await loadSaved(account);
       } else {
         const next = { ...saved };
         for (const row of rows) {
@@ -432,10 +491,20 @@ export default function Workspace() {
     }
   }
 
-  const list = tab === 'saved' ? Object.values(saved).map((entry) => entry.company) : results ?? [];
-  const visible = tab === 'saved' ? list.filter((row) => [row.name, row.industry, row.city, row.region, row.phone].filter(Boolean).join(' ').toLowerCase().includes(savedQuery.trim().toLowerCase())) : list;
-  const chosen = visible.filter((row) => selected.includes(row.id));
-  const isDisabled = !initialized || writing;
+  const savedRows = useMemo(() => Object.values(saved).map(entry => entry.company), [saved]);
+  const visibleSaved = useMemo(() => {
+    const query = savedQuery.trim().toLowerCase();
+    if (!query) return savedRows;
+    return savedRows.filter(row => [row.name, row.industry, row.city, row.region, row.phone]
+      .filter(Boolean).join(' ').toLowerCase().includes(query));
+  }, [savedRows, savedQuery]);
+  const visible = tab === 'saved' ? visibleSaved : results ?? [];
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const selectCard = useCallback((id, checked) => {
+    setSelected(current => checked ? [...new Set([...current, id])] : current.filter(value => value !== id));
+  }, []);
+  const chosen = selectedIds.size ? visible.filter(row => selectedIds.has(row.id)) : [];
+  const isDisabled = !initialized || savedStatus !== 'ready' || writing;
 
   async function exportCsv() {
     if (!visible.length) return;
@@ -453,12 +522,12 @@ export default function Workspace() {
     } catch {setMessage('엑셀 다운로드에 실패했습니다. 다시 시도해 주세요.');}
   }
 
-  function openDetail(row) {
+  const openDetail = useCallback(row => {
     detailTrigger.current = document.activeElement;
     setMessage('');
     setDetail(row);
     setNote(saved[row.id]?.note ?? '');
-  }
+  }, [saved]);
 
   if (!initialized || !member) {
     return (
@@ -564,7 +633,7 @@ export default function Workspace() {
                 </form>}
 
 
-                <Button className={'selection-action' + (chosen.length ? ' has-selection' : '')} variant={chosen.length ? 'default' : 'ghost'} aria-pressed={selecting} aria-label={chosen.length ? tab === 'search' ? '거래처 추가' : '선택 삭제' : '목록 선택'} disabled={chosen.length ? isDisabled : !visible.length} onClick={async () => {
+                <Button className={'selection-action' + (chosen.length ? ' has-selection' : '')} variant={chosen.length ? 'default' : 'ghost'} aria-pressed={selecting} aria-label={chosen.length ? tab === 'search' ? '거래처 추가' : '선택 삭제' : '목록 선택'} disabled={chosen.length ? isDisabled : !visible.length || (tab === 'saved' && savedStatus !== 'ready')} onClick={async () => {
                   if (!chosen.length) {setSelecting(!selecting);return;}
                   if (await persist(chosen, tab === 'saved' ? 'remove' : 'add')) { setSelecting(false);setSelected([]); }
                 }}>{chosen.length ? <span className="selection-label" key="action"><SelectionCount value={chosen.length}/>개 {tab === 'search' ? '거래처 추가' : '삭제'}</span> : <CheckboxIcon key="icon" size={17}/>}</Button>
@@ -577,7 +646,7 @@ export default function Workspace() {
                     </Menu.RadioGroup><Menu.Separator className="more-separator"/></>}
 
 
-                    <Menu.Item className="more-item" disabled={!visible.length} onSelect={exportCsv}><Icon name="download" size={15}/> 엑셀 다운로드</Menu.Item>
+                    <Menu.Item className="more-item" disabled={!visible.length || (tab === 'saved' && savedStatus !== 'ready')} onSelect={exportCsv}><Icon name="download" size={15}/> 엑셀 다운로드</Menu.Item>
                   </Menu.Content></Menu.Portal>
                 </Menu.Root>
               </div>
@@ -588,8 +657,12 @@ export default function Workspace() {
               <p>{tab === 'saved' ? '통화할 업체를 저장하면 여기에 모입니다.' : '다른 업종이나 인근 지역으로 검색해 보세요.'}</p>
               <Button variant="outline" onClick={() => { changeTab('search'); setShowConditions(true); window.scrollTo(0,0); }}>{tab === 'saved' ? '업체 찾기' : '검색 조건 변경'}</Button>
             </div>}
+            {tab === 'saved' && savedStatus === 'loading' && <p className="notice" role="status">거래처를 불러오는 중…</p>}
+            {tab === 'saved' && savedStatus === 'failed' && <div className="notice" role="status">
+              저장 목록을 모두 불러오지 못했습니다. <Button variant="outline" onClick={() => loadInitialSaved(user)}>다시 시도</Button>
+            </div>}
             {tab === 'saved' && selecting && accountView === 'board' && <Label className="board-select-all"><Checkbox checked={visible.length > 0 && chosen.length === visible.length ? true : chosen.length ? 'indeterminate' : false} onCheckedChange={checked=>setSelected(checked === true ? visible.map(row=>row.id) : [])}/>전체 선택</Label>}
-            {tab === 'saved' && accountView === 'board' && <AccountBoard rows={visible} saved={saved} open={openDetail} onError={setMessage} onStageChange={db ? (row, stage) => persist([row], 'stage', stage) : undefined} selecting={selecting} selected={selected} onSelect={(id,checked)=>setSelected(current=>checked ? [...new Set([...current,id])] : current.filter(value=>value!==id))}/>}
+            {tab === 'saved' && accountView === 'board' && <AccountBoard key={user.id} rows={savedRows} visible={visibleSaved} saved={saved} disabled={isDisabled} open={openDetail} layout={boardLayout} saveLayout={saveBoardLayout} onStageChange={db ? (row, stage) => persist([row], 'stage', stage) : undefined} selecting={selecting} selected={selectedIds} onSelect={selectCard}/>}
 
             {(tab === 'search' || (tab === 'saved' && accountView === 'list')) && visible.length > 0 && <div className="crm-register">
               <div className="crm-table-wrap"><Table className="crm-table"><TableCaption className="sr-only">업체 레코드</TableCaption><TableHeader><TableRow>
@@ -617,9 +690,9 @@ export default function Workspace() {
           {detail.data_month && <><dt>사업자등록번호{detail.business_number && !/^\d{10}$/.test(detail.business_number) ? ' (일부 공개)' : ''}</dt><dd>{detail.business_number || '미제공'}</dd><dt>국민연금 가입 상태</dt><dd>{detail.pension_status === 1 ? '등록' : '탈퇴'}{!detail.snapshot_present && ' · 최신 파일에서 미확인'}</dd><dt>가입자 수</dt><dd>{detail.employee_count ?? '미제공'}</dd><dt>원본 업종코드</dt><dd>{detail.industry_code || '미제공'}</dd>{detail.industry_group && <><dt>업종 대분류</dt><dd>{detail.industry_group}</dd></>}<dt>데이터 기준월</dt><dd>{(detailMonth ?? detail.data_month).slice(0, 7)}</dd><dt>마지막 정보 변경일</dt><dd>{detail.updated_at?.slice(0, 10)}</dd></>}</dl></section>
           {detailKeywords.length > 0 && <section className="detail-section"><h3>확인된 키워드</h3><ul>{detailKeywords.map(({ keyword, source_url, verified_on }) => <li key={keyword}><a href={safeUrl(source_url)} target="_blank" rel="noreferrer">{keyword} ↗</a> · {verified_on} 확인</li>)}</ul></section>}
           <section className="detail-section"><h3>조사 근거</h3><p>{detail.evidence}</p><p><a href={safeUrl(detail.source_url)} target="_blank" rel="noreferrer">출처 열기 ↗</a> · {detail.verified_on} 확인</p>
-          </section></TabsContent><TabsContent value="note"><section className="detail-section"><Label htmlFor="note"><strong>영업 메모</strong></Label><Textarea id="note" value={note} maxLength={2000} placeholder="다음 연락에서 확인할 내용을 적어보세요." onBlur={flushNote} onChange={(event) => editNote(event.target.value)} /></section>
+          </section></TabsContent><TabsContent value="note"><section className="detail-section"><Label htmlFor="note"><strong>영업 메모</strong></Label><Textarea id="note" readOnly={savedStatus !== 'ready'} value={note} maxLength={2000} placeholder="다음 연락에서 확인할 내용을 적어보세요." onBlur={flushNote} onChange={(event) => editNote(event.target.value)} /></section>
 </TabsContent>
-            <TabsContent value="history">{db && user && saved[detail.id] ? <ContactLog key={detail.id} db={db} user={user} company={detail} entry={saved[detail.id]} onSaved={loadSaved}/> : <p>연락을 기록하려면 거래처에 먼저 저장해 주세요.</p>}</TabsContent><TabsContent value="contacts">
+            <TabsContent value="history">{db && user && saved[detail.id] ? <ContactLog key={detail.id} db={db} user={user} company={detail} entry={saved[detail.id]} onSaved={updateNextContact}/> : <p>연락을 기록하려면 거래처에 먼저 저장해 주세요.</p>}</TabsContent><TabsContent value="contacts">
               {db && saved[detail.id] && user ? <LeadContacts key={user.id + ':' + detail.id} db={db} userId={user.id} companyId={detail.id}/>
                 : <section className="detail-section">
                   {db ? <Button disabled={isDisabled} onClick={() => persist([detail], 'add')}>거래처로 저장</Button>
