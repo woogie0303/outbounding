@@ -75,7 +75,7 @@ function SelectionCount({value}) {
 
 export default function Workspace() {
   const [accountView, setAccountView] = useState('board');
-  const [tab, setTab] = useState('search');
+  const [tab, setTab] = useState('saved');
   const [query, setQuery] = useState('');
   const [revenueMin, setRevenueMin] = useState('');
   const [revenueMax, setRevenueMax] = useState('');
@@ -98,6 +98,8 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState(false);
   const [user, setUser] = useState(null);
+  const [authMode, setAuthMode] = useState('signup');
+  const [authNotice, setAuthNotice] = useState('');
   const [authDialog, setAuthDialog] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -145,7 +147,7 @@ export default function Workspace() {
         if (active) {
           accountRef.current = account;
           setUser(account);
-          await loadSaved(account);
+          if (account.is_anonymous === false) await loadSaved(account);
         }
       } catch {
         if (active) setMessage('저장 목록을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.');
@@ -180,7 +182,41 @@ export default function Workspace() {
     return () => { active = false; subscription?.unsubscribe(); };
   }, []);
 
-  useEffect(() => { if (member) setTab('dashboard'); }, [member]);
+  async function submitEmailAuth(event) {
+    event.preventDefault();
+    if (!db || authBusy) return;
+    const form = new FormData(event.currentTarget);
+    const email = String(form.get('email') ?? '').trim();
+    const password = String(form.get('password') ?? '');
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthNotice('');
+    try {
+      if (authMode === 'signup') {
+        const { data, error } = await db.auth.signUp({
+          email, password, options: { emailRedirectTo: window.location.origin + window.location.pathname },
+        });
+        if (error) throw error;
+        if (!data.session) {
+          setAuthMode('login');
+          setAuthNotice('가입 확인 링크를 이메일로 보냈어요. 이메일을 확인한 뒤 로그인해 주세요.');
+        }
+      } else {
+        const { error } = await db.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+      }
+    } catch (error) {
+      const messages = {
+        invalid_credentials: '이메일 또는 비밀번호를 다시 확인해 주세요.',
+        email_not_confirmed: '가입 확인 이메일의 링크를 먼저 열어 주세요.',
+        weak_password: '비밀번호 조건을 확인해 주세요.',
+        over_email_send_rate_limit: '이메일 발송 요청이 많아요. 잠시 후 다시 시도해 주세요.',
+      };
+      setAuthError(messages[error?.code] ?? '요청을 완료하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
   function promptSignup(reason) {
     setAuthDialog(reason);
     setAuthError('');
@@ -224,7 +260,7 @@ export default function Workspace() {
     setResults(null);
     setHasMore(false);
     setSearched(null);
-    changeTab('search');
+    changeTab('saved');
   }
 
   useEffect(() => {
@@ -424,11 +460,46 @@ export default function Workspace() {
     setNote(saved[row.id]?.note ?? '');
   }
 
-  const landing = tab === 'search' && results === null;
+  if (!initialized || !member) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card" aria-labelledby="auth-heading">
+          <div className="composer-brand"><span aria-hidden="true" className="route-mark"/>Outbounding</div>
+          <h1 id="auth-heading">{authMode === 'signup' ? '회원가입' : '로그인'}</h1>
+          {!initialized ? <p role="status">로그인 상태를 확인하고 있어요.</p> : (
+            <form onSubmit={submitEmailAuth}>
+              <div className="auth-field">
+                <Label htmlFor="auth-email">이메일</Label>
+                <Input id="auth-email" name="email" type="email" autoComplete="email" required/>
+              </div>
+              <div className="auth-field">
+                <Label htmlFor="auth-password">비밀번호</Label>
+                <Input id="auth-password" name="password" type="password" autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                  minLength={authMode === 'signup' ? 6 : undefined} required/>
+              </div>
+              <Button type="submit" disabled={!db || authBusy}>
+                {authBusy ? '처리 중…' : authMode === 'signup' ? '가입하기' : '로그인'}
+              </Button>
+              {authNotice && <p role="status">{authNotice}</p>}
+              {authError && <p role="alert">{authError}</p>}
+              {!db && <p role="status">가입하려면 Supabase 연결이 필요해요.</p>}
+              <Button type="button" variant="ghost" disabled={authBusy} onClick={() => {
+                setAuthMode(authMode === 'signup' ? 'login' : 'signup');
+                setAuthError('');
+                setAuthNotice('');
+              }}>{authMode === 'signup' ? '이미 계정이 있나요? 로그인' : '처음이신가요? 회원가입'}</Button>
+            </form>
+          )}
+        </section>
+      </main>
+    );
+  }
+
+  const showSearchForm = tab === 'search' && results === null;
   return (
-    <div className={landing ? 'shell landing' : 'shell workspace'}>
-      {!landing && <><aside className="workspace-sidebar">
-        <Button variant="ghost" className="brand" onClick={() => {setResults(null); changeTab('search');}}><span aria-hidden="true" className="route-mark"/> Outbounding</Button>
+    <div className="shell workspace">
+      <aside className="workspace-sidebar">
+        <Button variant="ghost" className="brand" onClick={() => changeTab('saved')}><span aria-hidden="true" className="route-mark"/> Outbounding</Button>
         <nav aria-label="주 메뉴">
           
           <Button variant="ghost" onClick={()=>changeTab('dashboard')}>대시보드</Button>
@@ -438,7 +509,6 @@ export default function Workspace() {
           <Button variant="ghost" aria-current={tab === 'schedule' ? 'page' : undefined} onClick={()=>changeTab('schedule')}><CalendarDays size={15}/>연락 일정</Button>
         </nav><Button className="sidebar-settings" variant="ghost" aria-current={tab === 'settings' ? 'page' : undefined} onClick={()=>changeTab('settings')}><SettingsIcon size={15}/>설정</Button>
       </aside>
-      </>}
       <main>
         <div className="content">
           {tab === 'dashboard' && <SalesDashboard key={user?.id} db={db} user={user} saved={saved} open={openDetail} save={persist}/>}
@@ -446,10 +516,9 @@ export default function Workspace() {
           {tab === 'schedule' && <Schedule saved={saved} open={openDetail}/>}
           {tab === 'settings' && <Settings user={user} member={member} count={Object.keys(saved).length}
             onAccountAction={() => member ? logout() : promptSignup('가입 또는 로그인')} accountBusy={writing || busy}/>}
-          {tab === 'search' && landing && <section className="search-stage" aria-label="업체 발굴">
+          {showSearchForm && <section className="search-stage" aria-label="업체 발굴">
             <h1 className="sr-only">아웃바운딩 업체 검색</h1>
             <form className="search-box" onSubmit={search}>
-              {landing && <div className="composer-brand"><span aria-hidden="true" className="route-mark" />Outbounding</div>}
               <div className="search-line">
                 <Icon name="search" size={22} />
                 <Label className="sr-only" htmlFor="query">검색 조건</Label>
@@ -470,10 +539,6 @@ export default function Workspace() {
                 </div>
               </div>
             </form>
-            <div className="landing-account-actions"><Button variant="ghost" onClick={()=>changeTab('dashboard')}>대시보드</Button>
-              <Button variant="ghost" onClick={() => member ? changeTab('settings') : promptSignup('가입 또는 로그인')}>{member ? '내 계정' : '가입 · 로그인'}</Button>
-              <Button variant="ghost" onClick={() => changeTab('nearby')}><MapPin size={15}/>주변 업체</Button>
-            </div>
             {busy && <p className="search-status" role="status">업체를 찾고 있어요…</p>}
           </section>}
           {message && !detail && <p className="notice" role="status">{message}</p>}
