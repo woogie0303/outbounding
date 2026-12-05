@@ -2,14 +2,17 @@
 import {useEffect,useRef,useState} from 'react';
 import {Button} from '../components/ui/button';
 import {Input} from '../components/ui/input';
+import {Textarea} from '../components/ui/textarea';
 import {Checkbox} from '../components/ui/checkbox';
 import WeekTimeline, {clock, minutes} from './WeekTimeline';
+import ScheduleCompanyPicker from './ScheduleCompanyPicker';
+import {defaultScheduleTime, durationLabel, scheduleTimes} from './schedule-time.mjs';
 import {Calendar} from '../components/ui/calendar';
-import {Popover,PopoverTrigger,PopoverContent} from '../components/ui/popover';
+import {Popover,PopoverAnchor,PopoverTrigger,PopoverContent} from '../components/ui/popover';
 import {Select,SelectTrigger,SelectValue,SelectContent,SelectItem} from '../components/ui/select';
 import {DndContext,DragOverlay,PointerSensor,pointerWithin,useDraggable,useDroppable,useSensor,useSensors} from '@dnd-kit/core';
 import {ko} from 'react-day-picker/locale';
-import {MapPin,ChevronLeft,ChevronRight,LocateFixed} from 'lucide-react';
+import {MapPin,ChevronLeft,ChevronRight,LocateFixed,CalendarDays} from 'lucide-react';
 const load = (key,fallback) => {try{return JSON.parse(localStorage.getItem(key)) ?? fallback;}catch{return fallback;}};
 const dateKey = date => [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
 export function Nearby({db,open}) {
@@ -48,10 +51,10 @@ export function Nearby({db,open}) {
   return <section className="nearby-screen"><div className="screen-toolbar"><h1>주변 업체</h1><Input aria-label="주변 업체명 검색" placeholder="업체명 검색" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="조회 반경" value={radius} onChange={e=>setRadius(Number(e.target.value))}>{[1,3,5,10,20].map(n=><option key={n} value={n}>{n}km</option>)}</select><Button variant="outline" onClick={locate}><LocateFixed size={14}/>현재 위치</Button></div>
     {(error || mapError) && <p role="status">{error || mapError}</p>}<div className="nearby-body map-first"><Button className="map-list-toggle" variant="outline" aria-label="주변 업체 목록" aria-expanded={panel} onClick={()=>setPanel(!panel)}><MapPin size={18}/></Button>{panel && <div className="nearby-list"><p className="muted">{rows.length}개 업체 · 지도 중심 기준</p>{rows.map(row=><button key={row.id} onClick={()=>{map.current?.panTo([row.latitude,row.longitude]);open(row);}}><strong>{row.name}</strong><span>{row.industry}</span><small>{row.city || row.region} · {distance(row).toFixed(1)}km</small></button>)}{!rows.length && <div className="screen-empty"><MapPin size={24}/><strong>주변에 표시할 업체가 없어요</strong><p>{located.length?'지도를 이동하거나 반경을 넓혀보세요.':'위치 좌표가 등록된 업체가 아직 없습니다.'}</p></div>}</div>}<div ref={mapNode} className="nearby-map" aria-label="주변 업체 지도"/></div></section>;
 }
-function CalendarSelect({label,options,...props}){
+function CalendarSelect({label,options,display,contentClassName,...props}){
   return <Select {...props}>
-    <SelectTrigger className="h-9" aria-label={label}><SelectValue placeholder={label}/></SelectTrigger>
-    <SelectContent>{options.map(([value,text])=><SelectItem key={value} value={String(value)}>{text}</SelectItem>)}</SelectContent>
+    <SelectTrigger className="h-9" aria-label={label}><SelectValue placeholder={label}>{display}</SelectValue></SelectTrigger>
+    <SelectContent className={contentClassName}>{options.map(([value,text])=><SelectItem key={value} value={String(value)}>{text}</SelectItem>)}</SelectContent>
   </Select>;
 }
 
@@ -78,6 +81,13 @@ export function Schedule({saved}) {
   const [message,setMessage]=useState('');
   const [dragged,setDragged]=useState(null);
   const [datePicker,setDatePicker]=useState(false);
+  const [currentTime,setCurrentTime]=useState(()=>new Date());
+  const popupOpen=Boolean(popup);
+  useEffect(()=>{
+    if (!popupOpen) return;
+    const timer=setInterval(()=>setCurrentTime(new Date()), 15000);
+    return ()=>clearInterval(timer);
+  },[popupOpen]);
   const monthSensors=useSensors(useSensor(PointerSensor,{activationConstraint:{distance:5}}));
   const lastSlide=useRef(0);
   const touchStart=useRef(null);
@@ -118,7 +128,8 @@ export function Schedule({saved}) {
     const y=event.detail?event.clientY:bounds.top;
     setMessage('');
     setDatePicker(false);
-    setPopup({day,time,item,x:Math.max(8,Math.min(x+10,window.innerWidth-316)),y:Math.max(8,Math.min(y+8,window.innerHeight-390))});
+    setCurrentTime(new Date());
+    setPopup({day,time,item,company:item?.company || '',duration:item?.duration || 30,x:Math.max(8,Math.min(x+10,window.innerWidth-316)),y:Math.max(8,Math.min(y+8,window.innerHeight-420))});
   }
   const first=period==='month'?new Date(date.getFullYear(),date.getMonth(),1):new Date(date);
   if(period!=='day')first.setDate(first.getDate()-(first.getDay()+6)%7);
@@ -132,10 +143,21 @@ export function Schedule({saved}) {
   const today=dateKey(new Date());
   const name=item=>saved[item.company]?.company.name || '삭제된 거래처';
   const editing=popup?.item;
+  const slots=popup ? scheduleTimes(popup.day,dateKey(currentTime),clock(currentTime.getHours()*60+currentTime.getMinutes())) : [];
+  const keepsOriginalTime=editing && popup.day===editing.date && popup.time===editing.time;
+  const startTime=keepsOriginalTime ? editing.time : defaultScheduleTime(popup?.time,slots);
+  const sliderValue=Math.min(180,Math.max(30,Math.round((popup?.duration ?? 30)/30)*30));
   function submit(event){
     event.preventDefault();
     const data=new FormData(event.currentTarget);
-    const time=data.get('time'),duration=Number(data.get('duration'));
+    const time=startTime,duration=popup.duration;
+    if (!popup.company || (!saved[popup.company] && popup.company!==editing?.company)) {
+      setMessage('검색 결과에서 거래처를 선택해 주세요.');return;
+    }
+    const now=new Date();
+    if (!time || (!keepsOriginalTime && !scheduleTimes(popup.day,dateKey(now),clock(now.getHours()*60+now.getMinutes())).includes(time))) {
+      setCurrentTime(now);setMessage('선택할 수 있는 시작 시간을 확인해 주세요.');return;
+    }
     if(minutes(time)+duration>1440){setMessage('일정이 자정을 넘지 않도록 시간을 조정해 주세요.');return;}
     const entry={...editing,id:editing?.id || crypto.randomUUID(),done:editing?.done || false,date:data.get('date'),company:data.get('company'),time,duration,memo:data.get('memo')};
     if(update(editing?items.map(item=>item.id===editing.id?entry:item):[...items,entry])){
@@ -188,37 +210,50 @@ export function Schedule({saved}) {
       onMove={(id,destination)=>update(items.map(item=>item.id===id?{...item,...destination}:item))}/>}
     </div>
     {popup && <div className="calendar-popup-layer" onClick={()=>setPopup(null)}>
-      <form key={editing?.id || popup.time} className="calendar-popup" role="dialog" aria-label={editing?'일정 수정':'일정 등록'} style={{left:popup.x,top:popup.y}}
-        onClick={event=>event.stopPropagation()} onKeyDown={event=>{if(event.key==='Escape')setPopup(null);}} onSubmit={submit}>
+      <Popover open={datePicker} onOpenChange={setDatePicker}>
+      <PopoverAnchor asChild>
+      <form key={editing?.id || 'new-schedule'} className="calendar-popup" role="dialog" aria-label={editing?'일정 수정':'일정 등록'} style={{left:popup.x,top:popup.y}}
+        onClick={event=>event.stopPropagation()} onKeyDown={event=>{if(event.key==='Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing)setPopup(null);}} onSubmit={submit}>
         <header><strong>{editing?'일정 수정':'일정 등록'}</strong><Button type="button" variant="ghost" size="sm" onClick={()=>setPopup(null)}>닫기</Button></header>
-        <label>거래처</label>
-        <CalendarSelect label="거래처 선택" name="company" defaultValue={editing?.company} required
-          options={[...(editing && !saved[editing.company] ? [[editing.company,'삭제된 거래처']] : []),
-            ...Object.values(saved).map(({company})=>[company.id,company.name])]}/>
+        <ScheduleCompanyPicker saved={saved} initialId={editing?.company} companyId={popup.company}
+          onChange={company=>setPopup(current=>({...current,company}))}/>
         <div className="calendar-form-row">
-          <div><label>날짜</label><input type="hidden" name="date" value={popup.day}/>
-            <Popover open={datePicker} onOpenChange={setDatePicker}>
-              <PopoverTrigger asChild><Button type="button" variant="outline" className="w-full">{popup.day}</Button></PopoverTrigger>
-              <PopoverContent className="w-auto p-0" align="start">
-                <Calendar mode="single" locale={ko} defaultMonth={new Date(popup.day+'T12:00:00')}
-                  selected={new Date(popup.day+'T12:00:00')} onSelect={day=>{if(day)setPopup({...popup,day:dateKey(day)});setDatePicker(false);}}/>
-              </PopoverContent>
-            </Popover>
-          </div>
-          <div><label>시간</label><CalendarSelect label="시간" name="time" defaultValue={popup.time}
-            options={[...new Set([...Array.from({length:96},(_,i)=>clock(i*15)),popup.time])].sort().map(time=>[time,time])}/></div>
+          <input type="hidden" name="date" value={popup.day}/>
+          <PopoverTrigger asChild>
+            <Button type="button" variant="outline" className="schedule-date-trigger"
+              aria-label={'날짜 선택 ' + popup.day}><CalendarDays size={15} />{popup.day}</Button>
+          </PopoverTrigger>
+          <CalendarSelect label={slots.length || startTime?'시간':'시간 없음'} value={startTime}
+            display={startTime || undefined} contentClassName="schedule-time-menu" disabled={!slots.length}
+            onValueChange={time=>setPopup(current=>({...current,time}))} options={slots.map(time=>[time,time])}/>
         </div>
-        <label>소요 시간</label>
-        <CalendarSelect label="소요 시간" name="duration" defaultValue={String(editing?.duration || 30)}
-          options={[...new Set([...Array.from({length:96},(_,i)=>(i+1)*15),editing?.duration || 30])].sort((a,b)=>a-b).map(value=>[value,value+'분'])}/>
-        <label>메모<Input defaultValue={editing?.memo || ''} name="memo" maxLength={200}/></label>
+        <div className="schedule-duration">
+          <label htmlFor="schedule-duration">소요 시간 <output htmlFor="schedule-duration">{durationLabel(popup.duration)}</output></label>
+          <input id="schedule-duration" type="range" min={30} max={180} step={30} value={sliderValue}
+            aria-valuetext={durationLabel(sliderValue)} style={{'--duration-fill':((sliderValue-30)/150*100)+'%'}}
+            onChange={event=>{const duration=Number(event.target.value);setPopup(current=>({...current,duration}));}}/>
+        </div>
+        <label>메모<Textarea className="schedule-memo" defaultValue={editing?.memo || ''} name="memo" maxLength={200}/></label>
         {!editing && !Object.keys(saved).length && <small>내 거래처에 업체를 먼저 추가해 주세요.</small>}
         {message && <small role="alert">{message}</small>}
         <footer className="calendar-form-actions">
           {editing && <Button type="button" variant="outline" className="calendar-delete" onClick={()=>{if(update(items.filter(item=>item.id!==editing.id)))setPopup(null);}}>삭제</Button>}
-          <Button className="ml-auto" disabled={!editing && !Object.keys(saved).length}>저장</Button>
+          <Button className="ml-auto" disabled={!popup.company || !startTime}>저장</Button>
         </footer>
       </form>
+      </PopoverAnchor>
+      <PopoverContent className="schedule-date-popover w-auto p-0" side={popup.x >= 300 ? 'left' : 'bottom'}
+        align="start" sideOffset={12} collisionPadding={8} aria-label="일정 날짜 선택"
+        onClick={event=>event.stopPropagation()}>
+        <Calendar className="schedule-date-calendar" mode="single" locale={ko} weekStartsOn={1}
+          defaultMonth={new Date(popup.day+'T12:00:00')} showOutsideDays={false}
+          formatters={{formatCaption: month=>month.getFullYear()+'년 '+(month.getMonth()+1)+'월'}}
+          selected={new Date(popup.day+'T12:00:00')} onSelect={day=>{
+            if(day)setPopup(current=>({...current,day:dateKey(day)}));
+            setDatePicker(false);
+          }}/>
+      </PopoverContent>
+      </Popover>
     </div>}
   </section>;
 }
