@@ -18,7 +18,9 @@ const overscan = 4;
 const CardContent = memo(function CardContent({row, note, open, selecting, checked, onSelect}) {
   return <>
     <div className="card-title-row">
-      <button className="board-company" onClick={() => open(row)}>{row.name}</button>
+      <button type="button" className="board-company" onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+      }} onClick={() => open(row)}>{row.name}</button>
       {selecting && <Checkbox aria-label={row.name+' 선택'} checked={checked} onCheckedChange={value => onSelect(row.id, value === true)}/>}
     </div>
     <span className="board-industry">{row.industry}</span>

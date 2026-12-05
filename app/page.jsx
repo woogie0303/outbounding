@@ -2,6 +2,7 @@
 
 import { MapPin, CalendarDays, Settings as SettingsIcon, Columns3, List, MoreHorizontal, ListChecks as CheckboxIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { createClient } from '@supabase/supabase-js';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -20,7 +21,7 @@ import LeadContacts from './LeadContacts';
 import {Nearby, Schedule, Settings} from './WorkspaceScreens';
 import {stages,readStage} from './stages.mjs';
 import companies from './companies.json';
-import { infer, industryGroups, regionGroups, regionTerm, safeUrl } from './data.mjs';
+import { infer, industryGroups, regionTerm, safeUrl } from './data.mjs';
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -75,6 +76,69 @@ function SelectionCount({value}) {
   </span>;
 }
 
+const revenueRanges = [['전체','',''], ['10억 미만','0','9.99999999'], ['10–50억','10','49.99999999'], ['50–100억','50','99.99999999'], ['100–500억','100','499.99999999'], ['500억 이상','500','']];
+const peopleRanges = [['전체','',''], ['1–10명','1','10'], ['11–50명','11','50'], ['51–100명','51','100'], ['101–300명','101','300'], ['301명 이상','301','']];
+
+function RangeFilter({ label, ranges, min, max, onChange }) {
+  if (ranges.length < 2) return null;
+  return <fieldset className="range-condition">
+    <legend>{label}</legend>
+    <div className="range-options">{ranges.map(([text, lower, upper]) =>
+      <Button key={text} type="button" variant="outline" aria-pressed={min === lower && max === upper}
+        onClick={() => onChange(lower, upper)}>{text}</Button>
+    )}</div>
+  </fieldset>;
+}
+
+function matchesCompany(row, filters) {
+  const text = [row.name, row.industry, row.industry_group, row.industry_code, row.region, row.city].join(' ').toLowerCase();
+  return (!filters.industry || [row.industry, row.industry_group, row.industry_code].includes(filters.industry)) &&
+    (!filters.region || [row.region, row.city].includes(filters.region)) &&
+    filters.keyword.toLowerCase().split(/\s+/u).every(term => text.includes(term)) &&
+    within(row.employee_count ?? row.headcount, filters.peopleMin, filters.peopleMax) &&
+    within(row.revenue, filters.revenueMin ? Number(filters.revenueMin) * 100000000 : '',
+      filters.revenueMax ? Number(filters.revenueMax) * 100000000 : '');
+}
+
+function IndustryBadge({ industry }) {
+  const label = industry || '업종 미확인';
+  const tone = Array.from(label).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 6;
+  return <Badge className="industry-badge" variant="secondary" data-tone={tone}>{label}</Badge>;
+}
+
+function VirtualCompanyTable({ rows, columnCount, resetKey, renderHeader, renderRow, onOpen }) {
+  const scroll = useRef(null);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroll.current,
+    getItemKey: useCallback(index => rows[index].id, [rows]),
+    estimateSize: () => 39,
+    overscan: 8,
+  });
+  useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [resetKey]);
+  const items = virtualizer.getVirtualItems();
+  const top = items[0]?.start ?? 0;
+  const bottom = virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0);
+  return <div ref={scroll} className="crm-table-wrap virtual-company-scroll" tabIndex={0} aria-label="업체 목록 스크롤">
+    <Table className="crm-table" aria-rowcount={rows.length + 1}>
+      <TableCaption className="sr-only">업체 레코드</TableCaption>
+      <TableHeader><TableRow aria-rowindex={1}>{renderHeader()}</TableRow></TableHeader>
+      <TableBody>
+        {top > 0 && <tr aria-hidden="true" className="virtual-spacer"><td colSpan={columnCount} style={{height: top}} /></tr>}
+        {items.map(item => <TableRow key={item.key} aria-rowindex={item.index + 2}
+          data-index={item.index} ref={virtualizer.measureElement} className="company-list-row"
+          onClick={event => {
+            if (event.target.closest('button, a, input, label')) return;
+            if (window.getSelection()?.type === 'Range') return;
+            event.currentTarget.querySelector('.crm-name')?.focus({ preventScroll: true });
+            onOpen(rows[item.index]);
+          }}>{renderRow(rows[item.index])}</TableRow>)}
+        {bottom > 0 && <tr aria-hidden="true" className="virtual-spacer"><td colSpan={columnCount} style={{height: bottom}} /></tr>}
+      </TableBody>
+    </Table>
+  </div>;
+}
+
 export default function Workspace() {
   const [accountView, setAccountView] = useState('board');
   const [tab, setTab] = useState('saved');
@@ -100,6 +164,8 @@ export default function Workspace() {
   const [detailMonth, setDetailMonth] = useState(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [searchAppending, setSearchAppending] = useState(false);
+  const publicSearchCursor = useRef(null);
   const [writing, setWriting] = useState(false);
   const [user, setUser] = useState(null);
   const [authMode, setAuthMode] = useState('signup');
@@ -356,15 +422,62 @@ export default function Workspace() {
     if (accountRef.current?.id === account.id) updateSavedEntry(companyId, { next });
   }
 
+  const availableFilters = useMemo(() => {
+    const savedCompanies = Object.values(saved).map(({company}) => company);
+    const savedIndustries = new Set(savedCompanies.map(({industry}) => industry).filter(
+      (value) => value && value !== 'BIZ_NO미존재사업장' && value !== '미확인'
+    ));
+    const groupedIndustries = {};
+    for (const [group, options] of Object.entries(industryGroups)) {
+      const matches = options.filter((option) => savedIndustries.delete(option));
+      if (matches.length) groupedIndustries[group] = matches;
+    }
+    if (savedIndustries.size) groupedIndustries['기타 업종'] = [...savedIndustries].sort((a, b) => a.localeCompare(b, 'ko'));
+
+    const regions = new Map();
+    for (const {region, city} of savedCompanies) {
+      if ((!region || region === '지역 미확인') && !city) continue;
+      const group = region && region !== '지역 미확인' ? region : '기타 지역';
+      if (!regions.has(group)) regions.set(group, new Set());
+      if (group === region) regions.get(group).add(region);
+      if (city) regions.get(group).add(city);
+    }
+    const groupedRegions = Object.fromEntries([...regions]
+      .sort(([a], [b]) => a.localeCompare(b, 'ko'))
+      .map(([group, options]) => [group, [...options].sort((a, b) => a.localeCompare(b, 'ko'))]));
+
+    const revenues = savedCompanies.map(({revenue}) => revenue).filter((value) => within(value, '0', ''));
+    const people = savedCompanies.map(({employee_count, headcount}) => employee_count ?? headcount)
+      .filter((value) => within(value, '0', ''));
+    return {
+      industries: groupedIndustries, regions: groupedRegions,
+      revenues: revenues.length ? revenueRanges : [],
+      people: people.length ? peopleRanges : [],
+    };
+  }, [saved]);
+
+  const filterFields = {
+    ...(Object.keys(availableFilters.industries).length && { 업종: {groups: availableFilters.industries, value: industry, change: setIndustry} }),
+    ...(Object.keys(availableFilters.regions).length && { 지역: {groups: availableFilters.regions, value: region, change: setRegion} }),
+  };
+  const hasSavedFilters = Object.keys(filterFields).length || availableFilters.revenues.length || availableFilters.people.length;
+  const filterContent = hasSavedFilters ? <div className="search-filter-fields">
+    {!!Object.keys(filterFields).length && <Picker fields={filterFields} />}
+    <RangeFilter label="매출액" ranges={availableFilters.revenues} min={revenueMin} max={revenueMax}
+      onChange={(min, max) => {setRevenueMin(min);setRevenueMax(max);}} />
+    <RangeFilter label="인원수" ranges={availableFilters.people} min={peopleMin} max={peopleMax}
+      onChange={(min, max) => {setPeopleMin(min);setPeopleMax(max);}} />
+  </div> : <p className="search-filter-empty">내 거래처에 정보가 쌓이면 검색 조건을 선택할 수 있어요.</p>;
+
   async function search(event, append = false) {
     event?.preventDefault();
     if (busy || !initialized) return;
-    if (!append && !industry && !region && !query.trim()) {
+    if (!append && !industry && !region && !query.trim() && !peopleMin && !peopleMax && !revenueMin && !revenueMax) {
       setShowConditions(true);
       setMessage('업종, 지역 또는 키워드를 입력해 주세요.');
       return;
     }
-    const inferred = infer(query);
+    const inferred = infer(query, Object.values(availableFilters.regions).flat());
     const selectedRegion = region || inferred.region || '';
     const selectedIndustry = industry || (!db ? inferred.industry : '') || '';
     let keyword = query.trim();
@@ -379,6 +492,7 @@ export default function Workspace() {
     const filters = append ? searched : { request: crypto.randomUUID(), industry: selectedIndustry, region: selectedRegion, keyword: keyword.replaceAll(',', ' ').trim(), peopleMin, peopleMax, revenueMin, revenueMax };
     setSelecting(false);
     setBusy(true);
+    setSearchAppending(append);
     setShowConditions(false);
 
     setMessage('');
@@ -396,7 +510,7 @@ export default function Workspace() {
           p_people_min: filters.peopleMin ? Number(filters.peopleMin) : null,
           p_people_max: filters.peopleMax ? Number(filters.peopleMax) : null,
           p_require_revenue: Boolean(filters.revenueMin || filters.revenueMax),
-          p_after: append ? results.at(-1).id : null,
+          p_after: append ? publicSearchCursor.current : null,
           p_limit: searchPageSize + 1,
         }).order('id');
         if (accountRef.current?.id !== account.id) return;
@@ -409,19 +523,15 @@ export default function Workspace() {
           return;
         }
         if (!append) localStorage.setItem(trialSearchKey, JSON.stringify(attempts + 1));
-        const terms = filters.keyword.toLowerCase().split(/\s+/u).filter(Boolean);
-        rows = companies.filter((row) => {
-          const text = [row.name, row.industry, row.region, row.city].join(' ').toLowerCase();
-          return (!filters.industry || row.industry === filters.industry) &&
-            (!filters.region || [row.region, row.city].includes(filters.region)) &&
-            terms.every((term) => text.includes(term)) &&
-            within(row.employee_count ?? row.headcount, filters.peopleMin, filters.peopleMax) &&
-            within(row.revenue, filters.revenueMin ? Number(filters.revenueMin) * 100000000 : '',
-              filters.revenueMax ? Number(filters.revenueMax) * 100000000 : '');
-        });
+        const matchingCompanies = companies.filter(row => matchesCompany(row, filters));
+        const offset = append ? results.length : 0;
+        rows = matchingCompanies.slice(offset, offset + searchPageSize + 1);
       }
+      const page = rows.slice(0, searchPageSize);
+      const previous = append ? results : [];
+      publicSearchCursor.current = page.at(-1)?.id ?? null;
       setHasMore(rows.length > searchPageSize);
-      setResults(append ? [...results, ...rows.slice(0, searchPageSize)] : rows.slice(0, searchPageSize));
+      setResults([...new Map([...previous, ...page].map(row => [row.id, row])).values()]);
       setSearched(filters);
     } catch (error) {
       if (error.message === 'SIGNUP_SEARCH_LIMIT') promptSignup('검색 10회를 모두 사용했어요. 가입하면 계속 검색할 수 있어요.');
@@ -429,7 +539,7 @@ export default function Workspace() {
         setHasMore(false);
         setMessage('검색 결과가 만료되었어요. 다시 검색해 주세요.');
       } else setMessage('검색을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.');
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setSearchAppending(false); }
   }
 
   function changeTab(value) {
@@ -498,7 +608,13 @@ export default function Workspace() {
     return savedRows.filter(row => [row.name, row.industry, row.city, row.region, row.phone]
       .filter(Boolean).join(' ').toLowerCase().includes(query));
   }, [savedRows, savedQuery]);
-  const visible = tab === 'saved' ? visibleSaved : results ?? [];
+  const visibleResults = useMemo(() => {
+    if (!results) return [];
+    if (!db || !searched) return results;
+    const matchingSaved = savedRows.filter(row => matchesCompany(row, searched));
+    return [...new Map([...matchingSaved, ...results].map(row => [row.id, row])).values()];
+  }, [results, savedRows, searched]);
+  const visible = tab === 'saved' ? visibleSaved : visibleResults;
   const selectedIds = useMemo(() => new Set(selected), [selected]);
   const selectCard = useCallback((id, checked) => {
     setSelected(current => checked ? [...new Set([...current, id])] : current.filter(value => value !== id));
@@ -565,6 +681,7 @@ export default function Workspace() {
   }
 
   const showSearchForm = tab === 'search' && results === null;
+  const showSearchLoading = tab === 'search' && busy && !searchAppending;
   return (
     <div className="shell workspace">
       <aside className="workspace-sidebar">
@@ -596,22 +713,22 @@ export default function Workspace() {
                 <Button type="submit" className="search-submit" aria-label="업체 찾기" disabled={busy}><Icon name="arrow" size={21} /></Button>
               </div>
               <div id="search-conditions" className="condition-reveal" data-open={showConditions} inert={!showConditions}>
-                <div className="condition-inner"><h2 className="filter-heading">검색 상세</h2>
-                  {showConditions && <Picker fields={{
-                    업종: { groups: industryGroups, value: industry, change: setIndustry },
-                    지역: { groups: regionGroups, value: region, change: setRegion }
-                  }} />}
-                  <div className="range-condition"><Label>매출액</Label><div className="range-options" role="group" aria-label="매출액 범위">{[['전체','',''],['10억 미만','0','9.99999999'],['10–50억','10','49.99999999'],['50–100억','50','99.99999999'],['100–500억','100','499.99999999'],['500억 이상','500','']].map(([label,min,max]) => <Button key={label} type="button" variant="outline" aria-pressed={revenueMin === min && revenueMax === max} onClick={() => {setRevenueMin(min);setRevenueMax(max);}}>{label}</Button>)}</div></div>
-                  <div className="range-condition"><Label>인원수</Label><div className="range-options" role="group" aria-label="인원수 범위">{[['전체','',''],['1–10명','1','10'],['11–50명','11','50'],['51–100명','51','100'],['101–300명','101','300'],['301명 이상','301','']].map(([label,min,max]) => <Button key={label} type="button" variant="outline" aria-pressed={peopleMin === min && peopleMax === max} onClick={() => {setPeopleMin(min);setPeopleMax(max);}}>{label}</Button>)}</div></div>
-                  <p className="range-hint">매출액·인원수 조건을 지정하면 해당 정보가 확인된 업체만 표시됩니다.</p>
-
+                <div className="condition-inner">
+                  <h2 className="filter-heading">검색 조건</h2>
+                  {showConditions && filterContent}
                 </div>
               </div>
             </form>
-            {busy && <p className="search-status" role="status">업체를 찾고 있어요…</p>}
+
           </section>}
+          {showSearchLoading && <div className="search-loading" role="status">
+            <p>업체를 찾고 있어요…</p>
+            <div aria-hidden="true" className="search-loading-rows">
+              {Array.from({length: 5}, (_, index) => <div key={index}><span/><span/><span/></div>)}
+            </div>
+          </div>}
           {message && !detail && <p className="notice" role="status">{message}</p>}
-          {(tab === 'saved' || (tab === 'search' && results !== null && !busy)) && <section className="results" key={tab === 'saved' ? tab : JSON.stringify(searched)}>
+          {(tab === 'saved' || (tab === 'search' && results !== null && !showSearchLoading)) && <section className="results" key={tab === 'saved' ? tab : JSON.stringify(searched)}>
             <div className="section-heading">
               <div><h2>{tab === 'saved' ? '내 거래처' : '기업 검색'} <span>{visible.length}개</span></h2>{tab === 'search' && searched && <p>{[searched.region, searched.industry, searched.keyword].filter(Boolean).join(' · ')}</p>}</div>
               <div className="list-actions">
@@ -622,13 +739,7 @@ export default function Workspace() {
                 </form>
                 {tab === 'search' && showConditions && <form className="list-filter-dropdown" onSubmit={search}>
                   <div className="dropdown-heading"><strong>검색 조건</strong><Button type="button" variant="ghost" size="icon" aria-label="검색 조건 닫기" onClick={() => setShowConditions(false)}><Icon name="close" size={14}/></Button></div>
-                  <Picker fields={{
-                    업종: {groups: industryGroups, value: industry, change: setIndustry},
-                    지역: {groups: regionGroups, value: region, change: setRegion}
-                  }}/>
-                  <div className="range-condition"><Label>매출액</Label><div className="range-options" role="group" aria-label="매출액 범위">{[['전체','',''],['10억 미만','0','9.99999999'],['10–50억','10','49.99999999'],['50–100억','50','99.99999999'],['100–500억','100','499.99999999'],['500억 이상','500','']].map(([label,min,max]) => <Button key={label} type="button" variant="outline" aria-pressed={revenueMin === min && revenueMax === max} onClick={() => {setRevenueMin(min);setRevenueMax(max);}}>{label}</Button>)}</div></div>
-                  <div className="range-condition"><Label>인원수</Label><div className="range-options" role="group" aria-label="인원수 범위">{[['전체','',''],['1–10명','1','10'],['11–50명','11','50'],['51–100명','51','100'],['101–300명','101','300'],['301명 이상','301','']].map(([label,min,max]) => <Button key={label} type="button" variant="outline" aria-pressed={peopleMin === min && peopleMax === max} onClick={() => {setPeopleMin(min);setPeopleMax(max);}}>{label}</Button>)}</div></div>
-                  <p className="range-hint">매출액·인원수 조건을 지정하면 해당 정보가 확인된 업체만 표시됩니다.</p>
+                  {filterContent}
                   <Button type="submit" disabled={busy || (revenueMin && revenueMax && Number(revenueMin) > Number(revenueMax)) || (peopleMin && peopleMax && Number(peopleMin) > Number(peopleMax))}>적용</Button>
                 </form>}
 
@@ -665,16 +776,15 @@ export default function Workspace() {
             {tab === 'saved' && accountView === 'board' && <AccountBoard key={user.id} rows={savedRows} visible={visibleSaved} saved={saved} disabled={isDisabled} open={openDetail} layout={boardLayout} saveLayout={saveBoardLayout} onStageChange={db ? (row, stage) => persist([row], 'stage', stage) : undefined} selecting={selecting} selected={selectedIds} onSelect={selectCard}/>}
 
             {(tab === 'search' || (tab === 'saved' && accountView === 'list')) && visible.length > 0 && <div className="crm-register">
-              <div className="crm-table-wrap"><Table className="crm-table"><TableCaption className="sr-only">업체 레코드</TableCaption><TableHeader><TableRow>
+              <VirtualCompanyTable rows={visible} onOpen={openDetail} columnCount={selecting ? 7 : 6} resetKey={tab === "saved" ? savedQuery : searched?.request} renderHeader={() => <>
                 {selecting && <TableHead className="selection-cell"><Checkbox aria-label="전체 업체 선택" checked={chosen.length === visible.length ? true : chosen.length > 0 ? 'indeterminate' : false} onCheckedChange={(checked) => setSelected(checked === true ? visible.map((row) => row.id) : [])}/></TableHead>}<TableHead>업체명</TableHead><TableHead className="industry-col">업종</TableHead><TableHead>지역</TableHead><TableHead className="phone-col">대표전화</TableHead><TableHead>인원수</TableHead><TableHead>매출액</TableHead>
-              </TableRow></TableHeader><TableBody>{visible.map((row) => <TableRow key={row.id}>
-                {selecting && <TableCell className="selection-cell"><Checkbox aria-label={`${row.name} 선택`} checked={selected.includes(row.id)} onCheckedChange={(checked) => setSelected(checked === true ? [...selected, row.id] : selected.filter((id) => id !== row.id))} /></TableCell>}
-                <TableCell><Button variant="ghost" className="crm-name" onClick={() => openDetail(row)}><span className="account-glyph" aria-hidden="true">{row.name.slice(0,1)}</span>{row.name}{tab === 'saved' ? <span className="stage-badge" data-stage-index={stages.indexOf(saved[row.id]?.stage ?? readStage(row.id))}>{saved[row.id]?.stage ?? readStage(row.id)}</span> : saved[row.id] && <span className="added-mark">추가됨</span>}</Button></TableCell>
-                <TableCell className="industry-col"><Badge variant="secondary" data-tone={Array.from(row.industry).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 6}>{row.industry}</Badge></TableCell><TableCell>{row.city || row.region}</TableCell><TableCell className="phone-col">{row.phone || '확인 필요'}</TableCell><TableCell><span className="metric-value">{row.headcount ?? row.employee_count ?? '미확인'}</span></TableCell><TableCell><span className="metric-value">{row.revenue ?? '미확인'}</span></TableCell>
-              </TableRow>)}</TableBody></Table></div>
-
+              </>} renderRow={row => <>
+                {selecting && <TableCell className="selection-cell"><Checkbox aria-label={`${row.name} 선택`} checked={selectedIds.has(row.id)} onCheckedChange={(checked) => setSelected(checked === true ? [...selected, row.id] : selected.filter((id) => id !== row.id))} /></TableCell>}
+                <TableCell><Button variant="ghost" className="crm-name" onClick={() => openDetail(row)}>{row.name}{tab === 'saved' ? <span className="stage-badge" data-stage-index={stages.indexOf(saved[row.id]?.stage ?? readStage(row.id))}>{saved[row.id]?.stage ?? readStage(row.id)}</span> : saved[row.id] && <span className="added-mark">추가됨</span>}</Button></TableCell>
+                <TableCell className="industry-col"><IndustryBadge industry={row.industry} /></TableCell><TableCell>{row.city || row.region}</TableCell><TableCell className="phone-col">{row.phone || '확인 필요'}</TableCell><TableCell><span className="metric-value">{row.headcount ?? row.employee_count ?? '미확인'}</span></TableCell><TableCell><span className="metric-value">{row.revenue ?? '미확인'}</span></TableCell>
+              </>} />
             </div>}
-            {tab === 'search' && hasMore && <Button variant="outline" onClick={() => search(null, true)}>다음 업체 보기</Button>}
+            {tab === 'search' && hasMore && <Button variant="outline" disabled={busy} onClick={() => search(null, true)}>{searchAppending ? '업체를 더 찾고 있어요…' : '다음 업체 보기'}</Button>}
           </section>}
 
         </div>

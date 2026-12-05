@@ -14,16 +14,16 @@ const gyeonggi = ['김포시', '용인시', '수원시', '성남시', '고양시
 export const regionGroups = { 광역: provinces, 경기권: gyeonggi };
 export const regions = [...provinces, ...gyeonggi];
 
-export function infer(query) {
+export function infer(query, extraRegions = []) {
   const industry = industries.toSorted((a, b) => b.length - a.length).find((value) => query.includes(value)) ||
     [['식자재', industries[0]], ['카페', industries[1]], ['식품 제조', industries[2]], ['화장품', '화장품 업체']].find(([word]) => query.includes(word))?.[1];
   const bySuffix = (value) => regionTerm(value, false).test(query);
-  const region = [...gyeonggi, ...provinces].find(bySuffix) || [...provinces, ...gyeonggi].find((value) => regionTerm(value).test(query));
+  const region = [...extraRegions, ...gyeonggi, ...provinces].find(bySuffix) || [...provinces, ...extraRegions, ...gyeonggi].find((value) => regionTerm(value).test(query));
   return { industry, region };
 }
 
 export function regionTerm(value, includeShort = true) {
-  const short = value.replace(/(?:특별자치[시도]|특별시|광역시|[도시군])$/u, '');
+  const short = value.replace(/(?:특별자치[시도]|특별시|광역시|[도시군구])$/u, '');
   return new RegExp(`(?:^|[\\s,])${includeShort ? `(?:${value}|${short})` : value}(?:에서|에|의)?(?=[\\s,]|$)`, 'u');
 }
 
