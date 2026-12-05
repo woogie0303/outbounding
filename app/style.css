@@ -118,8 +118,8 @@
 .option-list .group-choice{font-weight:600}
 .option-list section>div{padding-left:12px;border-left:2px solid #e2e2e2;margin-left:8px}
 .option-actions .primary{background:var(--signal)}
-.record-identity{display:flex;gap:12px;align-items:center}
-.record-initial{width:36px;height:36px;display:grid;place-items:center;border-radius:8px;background:#e5e5e5;color:#181818;font-weight:700}
+.record-identity{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding-inline-end:30px}
+.record-identity h2{min-width:0;overflow-wrap:anywhere}
 .detail{background:white;padding:24px;gap:10px}
 .record-tabs{margin-top:6px;min-width:0}
 .record-tabs [data-slot=tabs-list]{align-self:start}
@@ -244,7 +244,7 @@
 .workspace .empty{min-height:360px}
 .detail{border:1px solid #e6e8ed!important;border-radius:14px!important;padding:28px!important;box-shadow:0 24px 90px #11182720!important}
 .detail .detail-section{background:transparent;border:0;border-bottom:1px solid #eceef2;border-radius:0;padding:18px 0}
-.detail .record-initial{background:#f1f2f5;color:#333844;border-radius:10px}
+.detail .company-overview{margin-top:0;padding-top:6px}
 .detail .detail-section h3{font-size:12px;color:#777e8a;font-weight:500;margin-bottom:16px}
 .detail dl{font-size:13px;line-height:1.8}
 .detail .record-tabs{margin-top:12px}
@@ -507,6 +507,15 @@ html[data-compact=true] .workspace .crm-table td{height:30px}
 .search-filter-fields .range-options button{padding-inline:10px;box-shadow:none}
 .search-filter-empty{margin:0;color:var(--color-muted-foreground);font-size:12px;line-height:1.5}
 
+.contact-empty{display:grid;place-content:center;justify-items:center;gap:12px;min-height:210px;text-align:center}
+.contact-list-actions{display:flex;justify-content:flex-end;margin-bottom:8px}
+.contact-list{margin:0;padding:0;list-style:none}
+.contact-field{display:grid;gap:6px}
+.contact-editor-form{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:0}
+.contact-editor-actions,.contact-editor-form [role=alert]{grid-column:1/-1}
+.contact-editor-actions{display:flex;align-items:center;justify-content:center;gap:12px}
+.contact-editor-actions{justify-content:flex-end}
+@media(max-width:480px){.contact-editor-form{grid-template-columns:1fr}}
 
 .virtual-company-scroll{max-height:max(280px, calc(100svh - 105px));overflow:auto;overflow-anchor:none}
 .virtual-company-scroll [data-slot=table-container]{overflow:visible}
@@ -537,3 +546,65 @@ html[data-compact=true] .workspace .crm-table td{height:30px}
 .list-filter-dropdown .option-field .option-search{box-sizing:border-box;height:36px}
 .list-filter-dropdown .option-field .option-search:focus-visible{box-shadow:inset 0 0 0 1px var(--color-ring)}
 .list-filter-dropdown .option-field .option-list{box-sizing:border-box;height:114px}
+
+.sales-records{list-style:none;margin:0;padding:0}
+.sales-records li{position:relative;display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;padding-bottom:18px}
+.sales-records li:last-child{padding-bottom:0}
+.sales-records li:not(:last-child)::after{content:"";position:absolute;left:14px;top:36px;bottom:6px;width:1px;background:var(--color-border)}
+.sales-record-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:50%;background:var(--color-muted);color:var(--color-muted-foreground)}
+.sales-record-body{display:grid;gap:5px;padding-top:4px;min-width:0}
+.sales-record-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;font-size:12px;color:var(--color-muted-foreground)}
+.sales-record-meta strong{color:var(--color-foreground)}
+.sales-record-body p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.sales-record-form label{display:block;min-width:0;font-size:13px;font-weight:500}
+.sales-record-form input,.sales-record-form textarea{display:block;margin-top:6px;width:100%}
+.sales-record-form label span{color:var(--color-muted-foreground)}
+.sales-record-form textarea{min-height:152px;resize:vertical}
+
+.detail-body{display:grid;gap:10px;min-width:0}
+.detail-body:has(.detail-editor) > .record-identity,
+.detail-body:has(.detail-editor) .record-tabs > [role=tablist]{display:none}
+.detail-body:has(.detail-editor) .record-tabs{margin-top:0}
+.detail-editor{display:grid;gap:18px;padding-bottom:2px}
+.detail-editor-header{display:flex;align-items:center;gap:10px;padding-inline-end:30px}
+.detail-editor-header h2{font-size:17px;font-weight:650}
+.detail-editor-back{flex:none}
+.sales-record-form{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px}
+.sales-record-options{display:grid;align-content:start;gap:14px}
+.sales-record-form .contact-editor-actions,.sales-record-form [role=alert]{grid-column:1/-1}
+@media(max-width:480px){.sales-record-form{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){
+  .detail-editor{animation:detail-editor-in 160ms ease-out}
+  @keyframes detail-editor-in{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:translateX(0)}}
+}
+
+.detail{grid-template-rows:minmax(0,1fr);overflow:hidden}
+.detail-viewport{overflow:hidden}
+.detail-body{align-content:start;overflow:auto;scrollbar-gutter:stable;padding:2px;max-height:calc(88svh - 58px)}
+.detail .record-tabs [id$="-content-sales"] > .detail-section,
+.detail .record-tabs [id$="-content-contacts"] > .detail-section{border-bottom:0;padding-bottom:0;margin-bottom:0}
+.detail .contact-empty{min-height:112px}
+.contact-list li:last-child{border-bottom:0;padding-bottom:0}
+.contact-list .contact-record{width:100%}
+@media(prefers-reduced-motion:no-preference){.detail-viewport{transition:height 180ms cubic-bezier(.22,1,.36,1)}}
+.detail-loading{display:grid;gap:14px;padding:6px 0}
+.detail-loading>div{display:grid;gap:6px}
+.detail-loading span:not(.sr-only){height:9px;width:min(70%,240px);border-radius:4px;background:var(--color-muted)}
+.detail-loading span:not(.sr-only):first-child{width:96px}
+.contact-record{display:grid;gap:4px;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.contact-record span{color:var(--color-muted-foreground);font-size:12px}
+.record-contact-picker{position:relative;min-width:0}
+.record-contact-options{position:absolute;z-index:2;inset-inline:0;top:calc(100% + 4px);border:1px solid var(--color-border);border-radius:8px;background:var(--color-popover);box-shadow:0 4px 16px #17203314;font-size:12px}
+.record-contact-options [role=listbox]{max-height:105px;overflow:auto}
+.record-contact-options [role=option]{padding:6px 9px;cursor:pointer;display:grid;gap:2px;overflow-wrap:anywhere}
+.record-contact-options [role=option]:hover,.record-contact-options [aria-selected=true]{background:var(--color-muted)}
+.record-contact-options small,.record-contact-options output{color:var(--color-muted-foreground)}
+.record-contact-options output{display:block;padding:7px 9px}
+
+.contact-editor-actions .contact-delete-icon{width:36px;height:36px;flex:none}
+.contact-delete-icon svg{color:#b65b5b}
+.contact-delete-overlay{position:fixed;inset:0;z-index:54;background:rgb(17 24 39/.24)}
+.contact-delete-confirm{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:55;display:grid;gap:10px;width:min(340px,calc(100% - 32px));padding:20px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-popover);color:var(--color-popover-foreground);box-shadow:0 12px 36px #11182733}
+.contact-delete-confirm h2{font-size:16px;font-weight:650}
+.contact-delete-confirm p{font-size:13px;color:var(--color-muted-foreground)}
+.contact-delete-confirm .contact-editor-actions{margin-top:6px}

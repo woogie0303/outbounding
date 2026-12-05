@@ -9,15 +9,16 @@ import { Input } from '../components/ui/input';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/tabs';
 import { Checkbox } from '../components/ui/checkbox';
 import { Badge } from '../components/ui/badge';
-import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '../components/ui/table';
 import { DropdownMenu as Menu } from 'radix-ui';
 import Picker from './Picker';
 import AccountBoard, { useAccountBoardLayout } from './AccountBoard';
-import { SalesDashboard, ContactLog } from './SalesDashboard';
+import { SalesDashboard } from './SalesDashboard';
+import SalesRecords from './SalesRecords';
 import LeadContacts from './LeadContacts';
+import { DetailBody } from './DetailEditor';
 import {Nearby, Schedule, Settings} from './WorkspaceScreens';
 import {stages,readStage} from './stages.mjs';
 import companies from './companies.json';
@@ -162,7 +163,6 @@ export default function Workspace() {
   const [detail, setDetail] = useState(null);
   const [detailKeywords, setDetailKeywords] = useState([]);
   const [detailMonth, setDetailMonth] = useState(null);
-  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [searchAppending, setSearchAppending] = useState(false);
   const publicSearchCursor = useRef(null);
@@ -181,22 +181,6 @@ export default function Workspace() {
   const detailTrigger = useRef(null);
   const accountRef = useRef(null);
   const writeLock = useRef(false);
-  const pendingNote = useRef(null);
-  const noteTimer = useRef(null);
-  function flushNote() {
-    clearTimeout(noteTimer.current);
-    const pending = pendingNote.current;
-    if (!pending || writeLock.current) return;
-    pendingNote.current = null;
-    void persist([pending.company], 'note', pending.value);
-  }
-  function editNote(value) {
-    setNote(value);
-    pendingNote.current = {company:detail,value};
-    clearTimeout(noteTimer.current);
-    noteTimer.current = setTimeout(flushNote,600);
-  }
-
   useEffect(() => {
     let active = true;
     async function start() {
@@ -327,8 +311,6 @@ export default function Workspace() {
     accountRef.current = null;
     savedRead.current?.abort();
     setSavedStatus('loading');
-    clearTimeout(noteTimer.current);
-    pendingNote.current = null;
     setDetail(null);
     setUser(null);
     setSaved({});
@@ -557,7 +539,7 @@ export default function Workspace() {
   async function persist(rows, mode, memo = '') {
     if (!initialized || savedStatus !== 'ready' || writeLock.current || !rows.length) return false;
     const newCompanies = new Set(rows.filter((row) => !saved[row.id]).map((row) => row.id));
-    if (!member && ['add', 'note'].includes(mode) && newCompanies.size && Object.keys(saved).length + newCompanies.size > 5) {
+    if (!member && mode === 'add' && newCompanies.size && Object.keys(saved).length + newCompanies.size > 5) {
       promptSignup('거래처를 5개 넘게 저장하려면 가입해 주세요.');
       return false;
     }
@@ -570,7 +552,7 @@ export default function Workspace() {
         if (accountRef.current?.id !== account.id) return false;
         const table = db.from('saved_companies');
         const ids = rows.map((row) => row.id);
-        const fields = mode === 'note' ? { note: memo } : mode === 'stage' ? { stage: memo } : {};
+        const fields = mode === 'stage' ? { stage: memo } : {};
         const records = ids.map((id) => ({ user_id: account.id, company_id: id, ...fields }));
         const response = mode === 'remove' ? await table.delete().eq('user_id', account.id).in('company_id', ids)
           : mode === 'stage' ? await table.update(fields).eq('user_id', account.id).eq('company_id', ids[0]).select('company_id').single()
@@ -583,7 +565,7 @@ export default function Workspace() {
         const next = { ...saved };
         for (const row of rows) {
           if (mode === 'remove') delete next[row.id];
-          else next[row.id] = { company: row, note: mode === 'note' ? memo : next[row.id]?.note ?? '' };
+          else next[row.id] = { company: row, note: next[row.id]?.note ?? '' };
         }
         localStorage.setItem(savedKey, JSON.stringify(next));
         setSaved(next);
@@ -597,7 +579,6 @@ export default function Workspace() {
     } finally {
       setWriting(false);
       writeLock.current = false;
-      if (pendingNote.current) flushNote();
     }
   }
 
@@ -642,8 +623,7 @@ export default function Workspace() {
     detailTrigger.current = document.activeElement;
     setMessage('');
     setDetail(row);
-    setNote(saved[row.id]?.note ?? '');
-  }, [saved]);
+  }, []);
 
   if (!initialized || !member) {
     return (
@@ -682,6 +662,7 @@ export default function Workspace() {
 
   const showSearchForm = tab === 'search' && results === null;
   const showSearchLoading = tab === 'search' && busy && !searchAppending;
+  const detailSourceUrl = safeUrl(detail?.source_url);
   return (
     <div className="shell workspace">
       <aside className="workspace-sidebar">
@@ -789,20 +770,44 @@ export default function Workspace() {
 
         </div>
       </main>
-      <Dialog open={Boolean(detail)} onOpenChange={(open) => { if (!open) { flushNote(); setDetail(null); setMessage(''); } }}>
-        {detail && <DialogContent className="detail" onCloseAutoFocus={(event) => { event.preventDefault(); detailTrigger.current?.focus(); }}>
-          <div className="record-identity"><span aria-hidden="true" className="record-initial">{detail.name.slice(0,1)}</span><DialogTitle>{detail.name}</DialogTitle></div>
-          <DialogDescription>{detail.region} {detail.city} · {detail.industry}</DialogDescription>
+      <Dialog open={Boolean(detail)} onOpenChange={(open) => { if (!open) { setDetail(null); setMessage(''); } }}>
+        {detail && <DialogContent className="detail" showCloseButton={false} onEscapeKeyDown={(event) => {
+          const focused = document.activeElement;
+          const back = focused?.closest('.detail')?.querySelector('.detail-editor-back');
+          const expanded = focused?.matches('[role=combobox][aria-expanded=true]');
+          if (expanded) {
+            event.preventDefault();
+            return;
+          }
+          if (back) {
+            event.preventDefault();
+            back.click();
+          }
+        }} onCloseAutoFocus={(event) => { event.preventDefault(); detailTrigger.current?.focus(); }}>
+          <DetailBody>
+          <div className="record-identity">
+            <DialogTitle>{detail.name}</DialogTitle>
+            <DialogDescription><IndustryBadge industry={detail.industry} /></DialogDescription>
+          </div>
           <Tabs defaultValue="overview" className="record-tabs">
-            <TabsList aria-label="업체 상세"><TabsTrigger value="overview">업체 정보</TabsTrigger><TabsTrigger value="note">영업 메모</TabsTrigger><TabsTrigger value="history">연락 기록</TabsTrigger><TabsTrigger value="contacts">담당자</TabsTrigger></TabsList>
+            <TabsList aria-label="업체 상세"><TabsTrigger value="overview">업체 정보</TabsTrigger><TabsTrigger value="sales">연락 기록</TabsTrigger><TabsTrigger value="contacts">담당자</TabsTrigger></TabsList>
             <TabsContent value="overview">
-          <section className="detail-section"><h3>기본 정보</h3><dl><dt>주소</dt><dd>{detail.address || '확인 필요'}</dd><dt>대표전화</dt><dd>{detail.phone || <a href={phoneSearchUrl(detail)} target="_blank" rel="noreferrer">전화번호 검색 ↗</a>}</dd><dt>사업용 이메일</dt><dd>{detail.email || '확인 필요'}</dd><dt>홈페이지</dt><dd>{safeUrl(detail.website) ? <a href={safeUrl(detail.website)} target="_blank" rel="noreferrer">홈페이지 열기 ↗</a> : '확인 필요'}</dd>
+          <section className="detail-section company-overview" aria-label="업체 기본 정보"><dl><dt>주소</dt><dd>{detail.address || '확인 필요'}</dd><dt>대표전화</dt><dd>{detail.phone || <a href={phoneSearchUrl(detail)} target="_blank" rel="noreferrer">전화번호 검색 ↗</a>}</dd><dt>사업용 이메일</dt><dd>{detail.email || '확인 필요'}</dd><dt>홈페이지</dt><dd>{safeUrl(detail.website) ? <a href={safeUrl(detail.website)} target="_blank" rel="noreferrer">홈페이지 열기 ↗</a> : '확인 필요'}</dd>
           {detail.data_month && <><dt>사업자등록번호{detail.business_number && !/^\d{10}$/.test(detail.business_number) ? ' (일부 공개)' : ''}</dt><dd>{detail.business_number || '미제공'}</dd><dt>국민연금 가입 상태</dt><dd>{detail.pension_status === 1 ? '등록' : '탈퇴'}{!detail.snapshot_present && ' · 최신 파일에서 미확인'}</dd><dt>가입자 수</dt><dd>{detail.employee_count ?? '미제공'}</dd><dt>원본 업종코드</dt><dd>{detail.industry_code || '미제공'}</dd>{detail.industry_group && <><dt>업종 대분류</dt><dd>{detail.industry_group}</dd></>}<dt>데이터 기준월</dt><dd>{(detailMonth ?? detail.data_month).slice(0, 7)}</dd><dt>마지막 정보 변경일</dt><dd>{detail.updated_at?.slice(0, 10)}</dd></>}</dl></section>
           {detailKeywords.length > 0 && <section className="detail-section"><h3>확인된 키워드</h3><ul>{detailKeywords.map(({ keyword, source_url, verified_on }) => <li key={keyword}><a href={safeUrl(source_url)} target="_blank" rel="noreferrer">{keyword} ↗</a> · {verified_on} 확인</li>)}</ul></section>}
-          <section className="detail-section"><h3>조사 근거</h3><p>{detail.evidence}</p><p><a href={safeUrl(detail.source_url)} target="_blank" rel="noreferrer">출처 열기 ↗</a> · {detail.verified_on} 확인</p>
-          </section></TabsContent><TabsContent value="note"><section className="detail-section"><Label htmlFor="note"><strong>영업 메모</strong></Label><Textarea id="note" readOnly={savedStatus !== 'ready'} value={note} maxLength={2000} placeholder="다음 연락에서 확인할 내용을 적어보세요." onBlur={flushNote} onChange={(event) => editNote(event.target.value)} /></section>
-</TabsContent>
-            <TabsContent value="history">{db && user && saved[detail.id] ? <ContactLog key={detail.id} db={db} user={user} company={detail} entry={saved[detail.id]} onSaved={updateNextContact}/> : <p>연락을 기록하려면 거래처에 먼저 저장해 주세요.</p>}</TabsContent><TabsContent value="contacts">
+          {(detail.evidence || detailSourceUrl) && <section className="detail-section">
+            <h3>출처</h3>
+            <p>{detailSourceUrl ? <a href={detailSourceUrl} target="_blank" rel="noreferrer">{detail.evidence || detailSourceUrl}</a> : detail.evidence}</p>
+          </section>}</TabsContent><TabsContent value="sales">
+              {db && user && saved[detail.id]
+                ? <SalesRecords key={user.id + ':' + detail.id} db={db} user={user} companyId={detail.id}
+                    entry={saved[detail.id]} onSaved={updateNextContact} />
+                : <section className="detail-section">
+                    {db ? <Button disabled={isDisabled} onClick={() => persist([detail], 'add')}>거래처로 저장</Button>
+                      : <p>연락 기록을 저장하려면 Supabase 연결이 필요해요.</p>}
+                  </section>}
+            </TabsContent>
+            <TabsContent value="contacts">
               {db && saved[detail.id] && user ? <LeadContacts key={user.id + ':' + detail.id} db={db} userId={user.id} companyId={detail.id}/>
                 : <section className="detail-section">
                   {db ? <Button disabled={isDisabled} onClick={() => persist([detail], 'add')}>거래처로 저장</Button>
@@ -811,6 +816,7 @@ export default function Workspace() {
             </TabsContent>
           </Tabs>
           {message && <p className="notice" role="status">{message}</p>}
+          </DetailBody>
         </DialogContent>}
       </Dialog>
       <Dialog open={Boolean(authDialog)} onOpenChange={(open) => { if (!open) setAuthDialog(''); }}>
