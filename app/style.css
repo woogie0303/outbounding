@@ -337,9 +337,10 @@
 .account-card select{border:0;border-top:1px solid #f0f0f0;padding:10px 0 0;background:#fff;font-size:11px;color:#666;outline-offset:3px}
 .added-mark{font-size:10px;color:#999;font-weight:400;margin-left:8px}
 
-.account-board{grid-template-columns:repeat(6,260px);gap:14px;padding:18px;align-items:stretch;overflow-x:auto}
-.board-column{display:flex;flex-direction:column;height:max(260px,calc(100svh - 119px));border-radius:8px;padding:8px;transition:background 140ms ease}
-.board-scroll{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;scrollbar-gutter:stable}
+.account-board{grid-template-columns:repeat(6,260px);gap:14px;padding:18px;align-items:start;overflow-x:auto}
+.board-column{display:flex;flex-direction:column;height:max(260px,calc(100svh - 125px));border-radius:8px;padding:8px;transition:background 140ms ease}
+.board-scroll{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#90959c transparent}
+.board-column:hover .board-scroll,.board-scroll:focus-within{scrollbar-color:#646b73 transparent}
 .board-column[data-over=true]{background:#eaeef2;outline:1px dashed #a1a8b2}
 .board-column h3{margin-bottom:16px;padding:0 3px;font-size:12px;gap:7px}
 .account-card{position:relative;padding:16px 14px;gap:12px;cursor:grab;transition:box-shadow 140ms ease}
